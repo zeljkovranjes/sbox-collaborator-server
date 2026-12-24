@@ -9,7 +9,7 @@ import type { Services } from '../services/index.js';
 import { verifyGithubSignature } from '../services/webhooks.js';
 import { apiRoutes } from './api-routes.js';
 import { authRoutes } from './auth-routes.js';
-import { parseCookies, RateLimiter } from './util.js';
+import { parseCookies, RateLimiter, requireActor } from './util.js';
 
 export interface AppOptions {
   services: Services;
@@ -76,17 +76,14 @@ export function createApp({ services, mcp, version, startedAt }: AppOptions) {
     return res.json({ ok: true, result });
   });
 
-  // ---- body parsing -------------------------------------------------------------------------------
-  app.use('/api/assets/bulk', express.json({ limit: '25mb' }));
-  app.use(express.json({ limit: '2mb' }));
-
   // ---- authentication: bearer key (MCP, editor, scripts) or session cookie (dashboard) ------------
   const keyFailures = new RateLimiter(30, 5 * 60_000);
   app.use(async (req: Request, res: Response, next: NextFunction) => {
     try {
       const header = req.header('authorization');
       if (header?.toLowerCase().startsWith('bearer ')) {
-        const actor = await services.accounts.authenticateKey(header.slice(7));
+        const token = header.slice(7);
+        const actor = await services.accounts.authenticateKey(token);
         if (!actor) {
           if (!keyFailures.hit(req.ip ?? 'unknown')) throw new AppError('rate_limited', 'Too many invalid keys');
           res.setHeader('www-authenticate', 'Bearer realm="collaborator", error="invalid_token"');
@@ -94,20 +91,23 @@ export function createApp({ services, mcp, version, startedAt }: AppOptions) {
         }
         const agentHeader = req.header('x-collab-agent');
         req.actor = { ...actor, agentId: agentHeader && /^ag_[0-9a-z]{6,20}$/.test(agentHeader) ? agentHeader : null };
+        req.reauthenticate = () => services.accounts.authenticateKey(token);
         return next();
       }
-      if (req.path.startsWith('/mcp')) return next(); // MCP needs a bearer key
+      // Express matches routes in any letter case, so compare paths the same way.
+      if (/^\/mcp(\/|$)/i.test(req.path)) return next(); // MCP needs a bearer key
       const cookie = parseCookies(req.header('cookie'))[SESSION_COOKIE];
       if (cookie) {
-        const actor = await services.sessions.authenticate(cookie);
-        if (actor) {
+        const session = await services.sessions.authenticate(cookie);
+        if (session) {
           // Cookie-authenticated writes must carry a custom header: blocks cross-site form posts (CSRF).
-          if (MUTATING.has(req.method) && req.header('x-collab-request') !== '1' && req.path.startsWith('/api')) {
+          if (MUTATING.has(req.method) && req.header('x-collab-request') !== '1') {
             throw new AppError('forbidden', 'Missing X-Collab-Request header');
           }
-          const { sessionId: _sessionId, ...rest } = actor;
-          req.actor = rest;
+          req.actor = session.actor;
           req.viaCookie = true;
+          req.sessionKeyId = session.sessionKeyId;
+          req.reauthenticate = async () => (await services.sessions.authenticate(cookie))?.actor ?? null;
         }
       }
       next();
@@ -115,6 +115,10 @@ export function createApp({ services, mcp, version, startedAt }: AppOptions) {
       next(error);
     }
   });
+
+  // ---- body parsing (after authentication: only a known caller may send a large body) ---------------
+  app.use('/api/assets/bulk', (req, _res, next) => (requireActor(req), next()), express.json({ limit: '25mb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   // ---- MCP -----------------------------------------------------------------------------------------
   app.all('/mcp', async (req, res) => {

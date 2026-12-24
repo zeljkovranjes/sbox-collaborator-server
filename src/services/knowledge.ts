@@ -1,5 +1,5 @@
 import type { KnowledgeRow } from '../db/schema.js';
-import { invalid, notFound } from '../lib/errors.js';
+import { forbidden, invalid, notFound } from '../lib/errors.js';
 import { list, toJson } from '../lib/json.js';
 import { matchScore, recency, tokenSet, truncate } from '../lib/relevance.js';
 import { iso } from '../lib/time.js';
@@ -80,6 +80,7 @@ export class KnowledgeService {
     const row = await this.deps.db.selectFrom('knowledge').selectAll().where('id', '=', id).executeTakeFirst();
     if (!row) throw notFound(`Knowledge ${id}`);
     if (row.projectId) requireProjectAccess(actor, row.projectId);
+    else if (actor.projectIds !== null) throw forbidden('This key is limited to specific projects; it cannot change team-wide knowledge');
     const values: Record<string, unknown> = { updatedAt: this.deps.clock.now() };
     if (patch.title !== undefined) values.title = truncate(patch.title, 200);
     if (patch.body !== undefined) values.body = truncate(patch.body, 6000);

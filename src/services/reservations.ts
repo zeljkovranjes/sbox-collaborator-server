@@ -71,7 +71,7 @@ export class ReservationService {
     return executor
       .selectFrom('reservations as r')
       .leftJoin('agents as a', 'a.id', 'r.agentId')
-      .leftJoin('tasks as t', 't.id', 'r.taskId')
+      .leftJoin('tasks as t', (join) => join.onRef('t.id', '=', 'r.taskId').onRef('t.projectId', '=', 'r.projectId'))
       .selectAll('r')
       .select(['a.label as agentLabel', 't.title as taskTitle'])
       .where('r.projectId', '=', projectId)
@@ -325,7 +325,7 @@ export class ReservationService {
     const candidates = await this.deps.db
       .selectFrom('reservations as r')
       .leftJoin('agents as a', 'a.id', 'r.agentId')
-      .leftJoin('tasks as t', 't.id', 'r.taskId')
+      .leftJoin('tasks as t', (join) => join.onRef('t.id', '=', 'r.taskId').onRef('t.projectId', '=', 'r.projectId'))
       .selectAll('r')
       .select(['a.label as agentLabel', 't.title as taskTitle', 'a.lastHeartbeatAt as agentHeartbeat'])
       .where('r.releasedAt', 'is', null)

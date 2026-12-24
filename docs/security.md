@@ -15,14 +15,22 @@
 - **Joining**: a GitHub account that is not a developer yet can only sign in with a valid server
   key (or when listed in `ADMIN_GITHUB_LOGINS`). Server keys are single-use by default, expire
   (14 days by default), can be bound to one GitHub login, and can be revoked.
+- A developer is tied to the numeric GitHub id from their first sign-in, not to the login, which can
+  be renamed and registered by someone else.
+- **Editor sign-in** needs a click on the page that shows the code; no link approves it by itself.
 - **Revocation** takes effect on the next request – including open MCP sessions, which are
-  re-authenticated on every request. Disabling a developer ends their sessions and keys.
+  re-authenticated on every request. Open event streams are checked every 25 seconds. Disabling a
+  developer ends their sessions and keys.
 
 ## Permissions
 
 - Scopes per key: `read` (read-only clients), `write`, `admin` (only for admin developers).
 - Project access per developer and per key (intersection); everything is filtered by it,
-  including the realtime stream.
+  including the realtime stream. Access limited to specific projects cannot link more repositories.
+- A dashboard session opened with an access key has that key's scopes and projects, and ends with
+  the key.
+- New keys (and editor sign-ins, which create one) need a GitHub sign-in or an `admin` key.
+- Direct messages are only shown to sender and recipient; the project feed records that one was sent.
 - Developers can only change their own agents, reservations, changes and tests; task status is
   changed by the owner (or an admin); take-overs need `force` + a reason and notify the owner.
 

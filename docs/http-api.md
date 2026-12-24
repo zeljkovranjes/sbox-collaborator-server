@@ -63,9 +63,10 @@ The token is shown once. Store it outside the project (per-user editor storage).
 | method | path                       | purpose                                     |
 |--------|----------------------------|---------------------------------------------|
 | GET    | `/api/me`                  | `{ developer, key, scopes, projectIds }`    |
-| GET    | `/auth/github/login`       | start GitHub OAuth (browser)                |
+| GET    | `/auth/github/login`       | start GitHub OAuth (browser); with `?device=` it opens the approval page instead |
+| POST   | `/api/auth/device/approve` | `{ userCode }` approve an editor sign-in; needs a GitHub session or an `admin` key |
 | GET    | `/auth/github/callback`    | OAuth redirect target                       |
-| POST   | `/api/auth/key-login`      | `{ token }` → session cookie (dashboard)    |
+| POST   | `/api/auth/key-login`      | `{ token }` → session cookie (dashboard) with that key's scopes and projects |
 | POST   | `/api/auth/logout`         | end the dashboard session                   |
 
 ## Responses

@@ -2,12 +2,12 @@ import express, { Router } from 'express';
 import * as z from 'zod';
 import { SCOPES } from '../auth/accounts.js';
 import { AppError, forbidden, invalid, notFound } from '../lib/errors.js';
-import { requireProjectAccess, requireScope, type Scope } from '../services/context.js';
+import { hasScope, requireProjectAccess, requireScope, type Scope } from '../services/context.js';
 import type { Services } from '../services/index.js';
 import { ALL_TOOLS, TOOLS_BY_NAME } from '../tools/index.js';
 import { runTool } from '../tools/registry.js';
 import { eventStream } from './events.js';
-import { ok, queryString, requireActor } from './util.js';
+import { ok, queryString, requireActor, requireKeyIssuer } from './util.js';
 
 function parse<T extends z.ZodType>(schema: T, body: unknown): z.infer<T> {
   const result = schema.safeParse(body ?? {});
@@ -119,14 +119,14 @@ export function apiRoutes(services: Services): Router {
   });
 
   router.post('/api/keys', async (req, res) => {
-    const actor = requireActor(req);
-    if (actor.keyId && !actor.scopes.includes('admin')) throw forbidden('Create keys from the dashboard (signed in), not with another key');
+    const actor = requireKeyIssuer(req);
     const body = parse(z.object({ name: z.string().min(1).max(80), scopes: scopes.optional(), projectIds: z.array(z.string()).max(50).nullable().optional(), expiresInDays: z.number().int().min(1).max(3650).nullable().optional() }), req.body);
     ok(res, await services.accounts.createAccessKey(actor.developerId, { name: body.name, scopes: body.scopes ?? ['write'], projectIds: body.projectIds ?? null, via: 'dashboard', expiresInDays: body.expiresInDays ?? null }));
   });
 
   router.delete('/api/keys/:id', async (req, res) => {
     const actor = requireActor(req);
+    requireScope(actor, 'write');
     ok(res, await services.accounts.revokeAccessKey(actor, String(req.params.id)));
   });
 
@@ -137,8 +137,9 @@ export function apiRoutes(services: Services): Router {
 
   router.delete('/api/sessions/:id', async (req, res) => {
     const actor = requireActor(req);
+    requireScope(actor, 'write');
     const mine = (await services.sessions.list(actor.developerId)).some((s) => s.id === req.params.id);
-    if (!mine && actor.role !== 'admin') throw notFound('Session');
+    if (!mine && !hasScope(actor, 'admin')) throw notFound('Session');
     await services.sessions.revoke(String(req.params.id));
     ok(res, { revoked: true });
   });

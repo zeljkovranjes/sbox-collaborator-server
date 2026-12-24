@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { AppError } from '../lib/errors.js';
+import { AppError, forbidden } from '../lib/errors.js';
 import type { Actor } from '../services/context.js';
 
 export function parseCookies(header: string | undefined): Record<string, string> {
@@ -75,12 +75,26 @@ declare module 'express-serve-static-core' {
   interface Request {
     actor?: Actor;
     viaCookie?: boolean;
+    /** The access key a dashboard session was opened with. */
+    sessionKeyId?: string | null;
+    /** Checks the same credential again, for responses that outlive the request. */
+    reauthenticate?: () => Promise<Actor | null>;
   }
 }
 
 export function requireActor(req: Request): Actor {
   if (!req.actor) throw new AppError('unauthorized', 'Sign in or send an access key (Authorization: Bearer sbc_…)');
   return req.actor;
+}
+
+/**
+ * Who may hand out credentials: someone signed in with GitHub, or an admin key. Any other key, or a
+ * session opened with one, would get a new key without its limits that survives its revocation.
+ */
+export function requireKeyIssuer(req: Request): Actor {
+  const actor = requireActor(req);
+  if ((actor.keyId || req.sessionKeyId) && !actor.scopes.includes('admin')) throw forbidden('Sign in to the dashboard with GitHub to do this: an access key cannot create other keys');
+  return actor;
 }
 
 export function queryString(req: Request, name: string): string | undefined {

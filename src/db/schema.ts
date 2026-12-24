@@ -60,6 +60,8 @@ export interface WebSessionsTable {
   secretHash: string;
   userAgent: string | null;
   ip: string | null;
+  /** The access key this session was opened with; null after a GitHub login. */
+  keyId: string | null;
   createdAt: Ms;
   lastSeenAt: Ms;
   expiresAt: Ms;

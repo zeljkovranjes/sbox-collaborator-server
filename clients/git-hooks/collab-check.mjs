@@ -11,6 +11,7 @@
 //   .collab.json in the repo root (commit it): { "url": "https://mcp.example.com", "project": "sailing", "mode": "warn" | "block", "root": "" }
 //   COLLAB_TOKEN   your personal access key (environment variable, never in a file in the repo)
 //   COLLAB_URL / COLLAB_PROJECT / COLLAB_MODE override .collab.json
+//   git config collab.url   the only server this clone sends your key to (remembered on first use)
 //   COLLAB_ALLOW=1 lets one commit/push through anyway (or git commit --no-verify)
 //
 // When the server cannot be reached the hook only warns: it never stops you from working.
@@ -18,7 +19,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
@@ -42,6 +43,27 @@ function config(repoRoot) {
     root: (file.root || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''),
     token: process.env.COLLAB_TOKEN || '',
   };
+}
+
+/**
+ * Whether the access key may go to this server. .collab.json is part of the repository, so any
+ * branch can change it: the first address is remembered in this clone and another one is refused.
+ */
+function trustedServer(cfg) {
+  if (process.env.COLLAB_URL) return true;
+  let known = '';
+  try {
+    known = git('config', '--local', '--get', 'collab.url');
+  } catch {
+    /* not set yet */
+  }
+  if (!known) git('config', '--local', 'collab.url', cfg.url);
+  else if (known !== cfg.url) {
+    say(color(31, `collab: .collab.json now names ${cfg.url}, but this clone uses ${known}. Your access key was not sent – not checked`));
+    say(color(33, `collab: if the server really moved, run: git config collab.url ${JSON.stringify(cfg.url)}`));
+    return false;
+  }
+  return true;
 }
 
 /** Files in the commit being made. */
@@ -84,6 +106,7 @@ async function check(stage) {
     say(color(33, 'collab: COLLAB_TOKEN is not set – skipping reservation check'));
     return 0;
   }
+  if (!trustedServer(cfg)) return 0;
   const stdin = stage === 'pre-push' ? readFileSync(0, 'utf8') : '';
   let files = stage === 'pre-push' ? pushedFiles(stdin) : stagedFiles();
   if (cfg.root) files = files.filter((f) => f === cfg.root || f.startsWith(`${cfg.root}/`)).map((f) => f.slice(cfg.root.length + 1));
@@ -129,20 +152,20 @@ function install(block) {
   const repoRoot = git('rev-parse', '--show-toplevel');
   const hooksDir = resolve(repoRoot, git('rev-parse', '--git-path', 'hooks'));
   const script = fileURLToPath(import.meta.url);
-  const target = join(repoRoot, '.collab', 'collab-check.mjs');
-  // Keep a copy inside the repo so the hook survives the download folder being cleaned.
-  mkdirSync(dirname(target), { recursive: true });
-  if (resolve(script) !== resolve(target)) copyFileSync(script, target);
-  const rel = relative(repoRoot, target).replace(/\\/g, '/');
+  // The hooks run the copy in the git directory: one in the working tree changes with every checkout,
+  // so committing on someone else's branch would run their version. The other copy is for teammates.
+  const installed = join(resolve(git('rev-parse', '--git-common-dir')), 'collab-check.mjs');
+  const shared = join(repoRoot, '.collab', 'collab-check.mjs');
+  mkdirSync(dirname(shared), { recursive: true });
+  for (const target of [installed, shared]) if (resolve(script) !== resolve(target)) copyFileSync(script, target);
   for (const stage of ['pre-commit', 'pre-push']) {
     const hook = join(hooksDir, stage);
-    const line = `node "$(git rev-parse --show-toplevel)/${rel}" check ${stage} || exit 1`;
-    if (existsSync(hook) && readFileSync(hook, 'utf8').includes('collab-check.mjs')) {
-      say(`collab: ${stage} hook already installed`);
-      continue;
-    }
-    const existing = existsSync(hook) ? readFileSync(hook, 'utf8').trimEnd() : '#!/bin/sh';
-    writeFileSync(hook, `${existing}\n# Collaborator: reservation check\n${line}\n`);
+    const line = `node "$(git rev-parse --git-common-dir)/collab-check.mjs" check ${stage} || exit 1`;
+    const lines = (existsSync(hook) ? readFileSync(hook, 'utf8').trimEnd() : '#!/bin/sh').split('\n');
+    const at = lines.findIndex((l) => l.includes('collab-check.mjs'));
+    if (at >= 0) lines[at] = line;
+    else lines.push('# Collaborator: reservation check', line);
+    writeFileSync(hook, `${lines.join('\n')}\n`);
     try {
       chmodSync(hook, 0o755);
     } catch {

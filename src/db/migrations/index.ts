@@ -2,6 +2,7 @@ import type { Kysely } from 'kysely';
 import { Migrator, type Migration, type MigrationProvider } from 'kysely/migration';
 import * as initial from './001_initial.js';
 import * as v11 from './002_handoffs_digests_notifications.js';
+import * as keySessions from './003_key_sessions.js';
 
 export type MigrationDialect = 'postgres' | 'sqlite';
 
@@ -11,6 +12,7 @@ type Step = { up(db: Kysely<any>, dialect: MigrationDialect): Promise<void> };
 const STEPS: Record<string, Step> = {
   '001_initial': initial,
   '002_handoffs_digests_notifications': v11,
+  '003_key_sessions': keySessions,
 };
 
 class StaticProvider implements MigrationProvider {

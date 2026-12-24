@@ -372,7 +372,7 @@ export class TaskService {
 
     const deps = parseJson<number[]>(row.dependsOn, []);
     if (deps.length) {
-      const open = await this.deps.db.selectFrom('tasks').select(['id', 'title', 'status']).where('id', 'in', deps).where('status', '!=', 'done').execute();
+      const open = await this.deps.db.selectFrom('tasks').select(['id', 'title', 'status']).where('projectId', '=', row.projectId).where('id', 'in', deps).where('status', '!=', 'done').execute();
       for (const dep of open) warnings.push(`Depends on #${dep.id} "${dep.title}" which is ${dep.status}.`);
     }
 

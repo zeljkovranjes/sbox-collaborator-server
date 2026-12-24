@@ -74,13 +74,14 @@ export class AgentService {
 
   async view(rows: AgentRow[]): Promise<Agent[]> {
     const taskIds = [...new Set(rows.map((r) => r.currentTaskId).filter((id): id is number => id != null))];
-    const titles = new Map<number, string>();
+    const tasks = new Map<number, { title: string; projectId: string }>();
     if (taskIds.length) {
-      for (const task of await this.deps.db.selectFrom('tasks').select(['id', 'title']).where('id', 'in', taskIds).execute()) titles.set(task.id, task.title);
+      for (const task of await this.deps.db.selectFrom('tasks').select(['id', 'title', 'projectId']).where('id', 'in', taskIds).execute()) tasks.set(task.id, task);
     }
     return Promise.all(
       rows.map(async (row) => {
         const online = this.isOnline(row);
+        const task = row.currentTaskId != null ? tasks.get(row.currentTaskId) : undefined;
         return {
           id: row.id,
           developerId: row.developerId,
@@ -93,7 +94,8 @@ export class AgentService {
           status: (online ? row.status : 'offline') as AgentStatus,
           statusNote: row.statusNote,
           currentTaskId: row.currentTaskId,
-          currentTaskTitle: row.currentTaskId != null ? (titles.get(row.currentTaskId) ?? null) : null,
+          // Any number can be set as the current task: never show a title from another project.
+          currentTaskTitle: task?.projectId === row.projectId ? task.title : null,
           branch: row.branch,
           files: list(row.files),
           startedAt: iso(row.startedAt)!,

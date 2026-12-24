@@ -9,16 +9,20 @@ import type { AccountService } from './accounts.js';
 export const SESSION_COOKIE = 'collab_session';
 export const OAUTH_COOKIE = 'collab_oauth';
 
-/** Dashboard login sessions (HttpOnly cookie "<id>.<secret>"; only a hash is stored). */
+/**
+ * Dashboard login sessions (HttpOnly cookie "<id>.<secret>"; only a hash is stored). A session
+ * opened with an access key can do what that key can, for as long as the key is valid.
+ */
 export class SessionService {
   #lastSeenWrites = new Map<string, number>();
 
   constructor(
     private readonly deps: Deps,
     private readonly directory: Directory,
+    private readonly accounts: AccountService,
   ) {}
 
-  async create(developerId: string, meta: { userAgent?: string | undefined; ip?: string | undefined }): Promise<string> {
+  async create(developerId: string, meta: { userAgent?: string | undefined; ip?: string | undefined; keyId?: string | null }): Promise<string> {
     const id = newId(16);
     const secret = randomSecret(32);
     const now = this.deps.clock.now();
@@ -30,6 +34,7 @@ export class SessionService {
         secretHash: hmac(this.deps.config.secretKey, secret),
         userAgent: meta.userAgent?.slice(0, 200) ?? null,
         ip: meta.ip ?? null,
+        keyId: meta.keyId ?? null,
         createdAt: now,
         lastSeenAt: now,
         expiresAt: now + this.deps.config.sessionTtlMs,
@@ -39,7 +44,7 @@ export class SessionService {
     return `${id}.${secret}`;
   }
 
-  async authenticate(cookie: string | undefined): Promise<(Actor & { sessionId: string }) | null> {
+  async authenticate(cookie: string | undefined): Promise<{ actor: Actor; sessionKeyId: string | null } | null> {
     if (!cookie) return null;
     const [id, secret] = cookie.split('.');
     if (!id || !secret) return null;
@@ -49,20 +54,24 @@ export class SessionService {
     if (!safeEqual(row.secretHash, hmac(this.deps.config.secretKey, secret))) return null;
     const developer = await this.directory.get(row.developerId);
     if (!developer || developer.disabled) return null;
+    const key = row.keyId ? await this.accounts.keyActor(row.keyId) : null;
+    if (row.keyId && !key) return null;
     if (now - (this.#lastSeenWrites.get(id) ?? 0) > 5 * 60_000) {
       this.#lastSeenWrites.set(id, now);
       await this.deps.db.updateTable('webSessions').set({ lastSeenAt: now }).where('id', '=', id).execute();
     }
     return {
-      sessionId: id,
-      developerId: developer.id,
-      displayName: developer.displayName,
-      role: developer.role,
-      keyId: null,
-      // A browser session can do everything its developer can.
-      scopes: developer.role === 'admin' ? ['admin'] : ['write'],
-      projectIds: developer.projectIds,
-      agentId: null,
+      sessionKeyId: row.keyId,
+      actor: {
+        developerId: developer.id,
+        displayName: developer.displayName,
+        role: developer.role,
+        keyId: null, // the dashboard is not the agent that registered with the key
+        // Signed in with GitHub: everything the developer can do.
+        scopes: key ? key.scopes : developer.role === 'admin' ? ['admin'] : ['write'],
+        projectIds: key ? key.projectIds : developer.projectIds,
+        agentId: null,
+      },
     };
   }
 

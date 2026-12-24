@@ -56,7 +56,7 @@ export function createServices(options: { config: Config; database: DatabaseHand
   const summary = new SummaryService(deps, directory, activity, projects, reservations, assets);
   const discord = new DiscordNotifier(deps, directory, projects, options.fetch ?? fetch);
   const accounts = new AccountService(deps, directory);
-  const sessions = new SessionService(deps, directory);
+  const sessions = new SessionService(deps, directory, accounts);
   const device = new DeviceAuthService(deps, accounts);
 
   // Cross-service hooks (kept as callbacks so services stay independent).

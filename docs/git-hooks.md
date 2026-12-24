@@ -18,8 +18,8 @@ curl -o collab-check.mjs https://mcp.example.com/hooks/collab-check.mjs
 node collab-check.mjs install            # or: install --block
 ```
 
-This adds `pre-commit` and `pre-push` hooks, keeps a copy of the script in `.collab/`, and writes
-`.collab.json` if there is none:
+This adds `pre-commit` and `pre-push` hooks, keeps a copy of the script in `.collab/` for teammates,
+and writes `.collab.json` if there is none:
 
 ```json
 { "url": "https://mcp.example.com", "project": "sailing", "mode": "warn" }
@@ -32,6 +32,13 @@ Commit `.collab.json` and `.collab/collab-check.mjs` (no secrets in either) so t
 export COLLAB_TOKEN="sbc_…"      # macOS / Linux
 setx COLLAB_TOKEN "sbc_…"        # Windows
 ```
+
+The hooks run their own copy in `.git/`, so checking out a branch never changes what runs. After
+updating the script, run `install` again; do this once if you installed before 2026-12-24.
+
+Your key only goes to one server per clone: the first `url` used is remembered in `git config
+collab.url`. If `.collab.json` later names another server, the check is skipped and tells you so.
+When the server really moved, run `git config collab.url https://new.example.com`.
 
 If the s&box project lives in a subfolder of the repository, add `"root": "game"` so paths match
 the server's project-relative paths.

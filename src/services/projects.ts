@@ -1,11 +1,11 @@
 import type { Tx } from '../db/index.js';
 import type { ProjectRow } from '../db/schema.js';
-import { conflict, invalid, notFound } from '../lib/errors.js';
+import { conflict, forbidden, invalid, notFound } from '../lib/errors.js';
 import { parseJson, toJson } from '../lib/json.js';
 import { iso } from '../lib/time.js';
 import { SecretBox } from '../lib/crypto.js';
 import type { ActivityService } from './activity.js';
-import { canAccessProject, requireProjectAccess, type Actor, type Deps } from './context.js';
+import { canAccessProject, hasScope, requireProjectAccess, type Actor, type Deps } from './context.js';
 
 export interface ImportantDir {
   path: string;
@@ -46,7 +46,8 @@ export interface ProjectInput {
 
 export type ProjectPatch = Partial<Omit<ProjectInput, 'id'>> & { discordWebhookUrl?: string | null };
 
-const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** owner/name. "." and ".." are refused: the name becomes part of a GitHub API path sent with the server's token. */
+const REPO = /^(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
 
 export function parseRepo(fullName: string): { owner: string; name: string } {
   const clean = fullName
@@ -196,6 +197,12 @@ export class ProjectService {
       await trx.updateTable('projects').set(values).where('id', '=', projectId).execute();
       if (patch.repos !== undefined) {
         const repos = patch.repos.map(parseRepo);
+        if (actor.projectIds !== null && !hasScope(actor, 'admin')) {
+          // The server's GitHub token reads every linked repository, including other projects'.
+          const linked = new Set((await trx.selectFrom('projectRepos').select('fullName').where('projectId', '=', projectId).execute()).map((r) => r.fullName));
+          const added = repos.find((r) => !linked.has(`${r.owner}/${r.name}`.toLowerCase()));
+          if (added) throw forbidden(`Access limited to specific projects cannot link another repository (${added.owner}/${added.name}). Ask an admin.`);
+        }
         await trx.deleteFrom('projectRepos').where('projectId', '=', projectId).execute();
         for (const repo of repos) await this.#addRepo(trx, projectId, repo);
         changed.push('repos');

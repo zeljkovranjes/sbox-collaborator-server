@@ -4,7 +4,8 @@ import { AppError, conflict, invalid, notFound } from '../lib/errors.js';
 import { hmac, newId, randomSecret, safeEqual, slug } from '../lib/ids.js';
 import { parseJson, toJson } from '../lib/json.js';
 import { iso } from '../lib/time.js';
-import { intersectProjects, type Actor, type Deps, type Scope } from '../services/context.js';
+import type { Db, Tx } from '../db/index.js';
+import { hasScope, intersectProjects, type Actor, type Deps, type Scope } from '../services/context.js';
 import type { Directory } from '../services/directory.js';
 
 export const SCOPES: Scope[] = ['read', 'write', 'admin'];
@@ -84,7 +85,13 @@ export class AccountService {
   async updateDeveloper(id: string, patch: { displayName?: string; githubLogin?: string | null; role?: 'admin' | 'member'; projectIds?: string[] | null; disabled?: boolean; discordUserId?: string | null }): Promise<DeveloperRow> {
     const values: Record<string, unknown> = {};
     if (patch.displayName !== undefined) values.displayName = patch.displayName.trim().slice(0, 60);
-    if (patch.githubLogin !== undefined) values.githubLogin = patch.githubLogin?.trim() || null;
+    if (patch.githubLogin !== undefined) {
+      const login = patch.githubLogin?.trim() || null;
+      const current = await this.deps.db.selectFrom('developers').select('githubLogin').where('id', '=', id).executeTakeFirst();
+      values.githubLogin = login;
+      // Another GitHub account: forget the old one's id, or it could still sign in as this developer.
+      if (current && current.githubLogin?.toLowerCase() !== login?.toLowerCase()) values.githubId = null;
+    }
     if (patch.role !== undefined) values.role = patch.role;
     if (patch.projectIds !== undefined) values.projectIds = patch.projectIds ? toJson(patch.projectIds) : null;
     if (patch.disabled !== undefined) values.disabledAt = patch.disabled ? this.deps.clock.now() : null;
@@ -176,14 +183,25 @@ export class AccountService {
     const [, , id, secret] = match as unknown as [string, string, string, string];
     const row = await this.deps.db.selectFrom('accessKeys').selectAll().where('id', '=', id).executeTakeFirst();
     if (!row || !safeEqual(row.secretHash, this.#hash(secret))) return null;
+    const actor = await this.#keyActor(row);
     const now = this.deps.clock.now();
-    if (row.revokedAt || (row.expiresAt && row.expiresAt <= now)) return null;
-    const developer = await this.directory.get(row.developerId);
-    if (!developer || developer.disabled) return null;
-    if (now - (this.#lastUsedWrites.get(id) ?? 0) > 60_000) {
+    if (actor && now - (this.#lastUsedWrites.get(id) ?? 0) > 60_000) {
       this.#lastUsedWrites.set(id, now);
       await this.deps.db.updateTable('accessKeys').set({ lastUsedAt: now }).where('id', '=', id).execute();
     }
+    return actor;
+  }
+
+  /** What a key allows right now, for a dashboard session that was opened with it. Null once the key is revoked or expired. */
+  async keyActor(keyId: string): Promise<Actor | null> {
+    const row = await this.deps.db.selectFrom('accessKeys').selectAll().where('id', '=', keyId).executeTakeFirst();
+    return row ? this.#keyActor(row) : null;
+  }
+
+  async #keyActor(row: AccessKeyRow): Promise<Actor | null> {
+    if (row.revokedAt || (row.expiresAt && row.expiresAt <= this.deps.clock.now())) return null;
+    const developer = await this.directory.get(row.developerId);
+    if (!developer || developer.disabled) return null;
     const scopes = parseJson<Scope[]>(row.scopes, []).filter((s) => s !== 'admin' || developer.role === 'admin');
     return {
       developerId: developer.id,
@@ -205,7 +223,7 @@ export class AccountService {
   async revokeAccessKey(actor: Actor, keyId: string): Promise<AccessKeyView> {
     const row = await this.deps.db.selectFrom('accessKeys').selectAll().where('id', '=', keyId).executeTakeFirst();
     if (!row) throw notFound(`Access key ${keyId}`);
-    if (row.developerId !== actor.developerId && actor.role !== 'admin') throw new AppError('forbidden', 'You can only revoke your own keys');
+    if (row.developerId !== actor.developerId && !hasScope(actor, 'admin')) throw new AppError('forbidden', 'You can only revoke your own keys');
     const updated = await this.deps.db
       .updateTable('accessKeys')
       .set({ revokedAt: row.revokedAt ?? this.deps.clock.now() })
@@ -290,19 +308,37 @@ export class AccountService {
     return this.#joinView(row);
   }
 
+  /** GitHub says this login is `user`'s now, so a developer known by another GitHub id no longer has it. */
+  async #freeLogin(executor: Db | Tx, user: { id: number; login: string }): Promise<void> {
+    await executor
+      .updateTable('developers')
+      .set({ githubLogin: null })
+      .where(sql`lower(github_login)`, '=', user.login.toLowerCase())
+      .where('githubId', 'is not', null)
+      .where('githubId', '!=', user.id)
+      .execute();
+  }
+
   /**
-   * The developer behind a GitHub login. Existing developers just sign in; a new GitHub account
+   * The developer behind a GitHub account. Existing developers just sign in; a new GitHub account
    * needs a usable join key (or to be listed in ADMIN_GITHUB_LOGINS) and consumes one use of it.
+   *
+   * GitHub logins can be renamed and then registered by someone else; the numeric id never changes
+   * hands. So the login only identifies a developer until their first sign-in has recorded the id.
    */
   async developerForGithub(user: { id: number; login: string; name: string | null }, joinKeyId: string | null): Promise<DeveloperRow> {
-    const existing = await this.deps.db
-      .selectFrom('developers')
-      .selectAll()
-      .where((eb) => eb.or([eb('githubId', '=', user.id), eb(sql`lower(github_login)`, '=', user.login.toLowerCase())]))
-      .executeTakeFirst();
+    const existing =
+      (await this.deps.db.selectFrom('developers').selectAll().where('githubId', '=', user.id).executeTakeFirst()) ??
+      (await this.deps.db
+        .selectFrom('developers')
+        .selectAll()
+        .where(sql`lower(github_login)`, '=', user.login.toLowerCase())
+        .where('githubId', 'is', null)
+        .executeTakeFirst());
     if (existing) {
       if (existing.disabledAt) throw new AppError('forbidden', 'This account is disabled on this server.');
       if (existing.githubId !== user.id || existing.githubLogin !== user.login) {
+        await this.#freeLogin(this.deps.db, user);
         await this.deps.db.updateTable('developers').set({ githubId: user.id, githubLogin: user.login }).where('id', '=', existing.id).execute();
         this.directory.invalidate();
       }
@@ -324,6 +360,7 @@ export class AccountService {
         .where('uses', '=', key.uses)
         .executeTakeFirst();
       if (!Number(consumed.numUpdatedRows)) throw new AppError('conflict', 'The server key was used at the same moment; try again.');
+      await this.#freeLogin(trx, user);
       const base = slug(user.login) || `dev-${newId(4)}`;
       let id = base;
       for (let n = 2; await trx.selectFrom('developers').select('id').where('id', '=', id).executeTakeFirst(); n++) id = `${base}-${n}`;

@@ -2,7 +2,7 @@ import * as z from 'zod';
 import { AppError, invalid } from '../lib/errors.js';
 import { compact } from '../lib/json.js';
 import type { AgentRow } from '../db/schema.js';
-import { requireScope, type Actor, type Scope } from '../services/context.js';
+import { requireProjectAccess, requireScope, type Actor, type Scope } from '../services/context.js';
 import type { Services } from '../services/index.js';
 
 export interface ToolContext {
@@ -36,10 +36,16 @@ export interface ToolOutcome {
   notices: string[];
 }
 
-/** Resolves the project a call is about: explicit argument, the agent's project, or the only project. */
+/**
+ * Resolves the project a call is about: explicit argument, the agent's project, or the only project.
+ * Refuses one the caller may not touch, so no tool has to remember to check.
+ */
 export async function projectOf(ctx: ToolContext, project: string | undefined): Promise<string> {
-  if (project) return project;
-  if (ctx.agent) return ctx.agent.projectId;
+  const id = project || ctx.agent?.projectId;
+  if (id) {
+    requireProjectAccess(ctx.actor, id);
+    return id;
+  }
   const projects = await ctx.services.projects.list(ctx.actor);
   if (projects.length === 1) return projects[0]!.id;
   throw invalid(projects.length ? `Pass project (one of: ${projects.map((p) => p.id).join(', ')})` : 'No projects exist yet – an admin creates one in the dashboard or with project_create');

@@ -5,7 +5,7 @@ import { AppError, invalid } from '../lib/errors.js';
 import { randomSecret, safeEqual } from '../lib/ids.js';
 import { log } from '../lib/log.js';
 import type { Services } from '../services/index.js';
-import { clearCookie, ok, parseCookies, RateLimiter, requireActor, setCookie } from './util.js';
+import { clearCookie, ok, parseCookies, RateLimiter, requireActor, requireKeyIssuer, setCookie } from './util.js';
 
 interface OAuthState {
   nonce: string;
@@ -29,8 +29,8 @@ export function authRoutes(services: Services, version: string): Router {
   const strict = new RateLimiter(20, 15 * 60_000); // brute-force guard for key checks and logins
   const polling = new RateLimiter(120, 60_000);
 
-  const startSession = async (req: Request, res: Response, developerId: string) => {
-    const cookie = await services.sessions.create(developerId, { userAgent: req.header('user-agent'), ip: req.ip });
+  const startSession = async (req: Request, res: Response, developerId: string, keyId: string | null = null) => {
+    const cookie = await services.sessions.create(developerId, { userAgent: req.header('user-agent'), ip: req.ip, keyId });
     setCookie(res, SESSION_COOKIE, cookie, { secure: config.cookieSecure, maxAgeSeconds: Math.floor(config.sessionTtlMs / 1000), sameSite: 'Lax' });
   };
 
@@ -85,7 +85,7 @@ export function authRoutes(services: Services, version: string): Router {
   });
 
   router.post('/api/auth/device/approve', async (req, res) => {
-    const actor = requireActor(req);
+    const actor = requireKeyIssuer(req);
     const { userCode } = parse(z.object({ userCode: z.string().min(4).max(20) }), req.body);
     await services.device.approve(userCode, actor.developerId);
     ok(res, { approved: true });
@@ -113,9 +113,11 @@ export function authRoutes(services: Services, version: string): Router {
   });
 
   router.get('/auth/github/login', (req, res) => {
+    // Finishing a login that carries a device code gives that device a key, and anyone can send a
+    // link like this one. So it only opens the page that shows the code and asks.
+    if (typeof req.query.device === 'string') return res.redirect(`/device?code=${encodeURIComponent(req.query.device.toUpperCase())}`);
     try {
-      const device = typeof req.query.device === 'string' ? req.query.device.toUpperCase() : undefined;
-      res.redirect(beginOAuth(res, { ...(device ? { device } : {}), returnTo: safeReturn(req.query.returnTo) }));
+      res.redirect(beginOAuth(res, { returnTo: safeReturn(req.query.returnTo) }));
     } catch (error) {
       res.redirect(`/login?error=${encodeURIComponent((error as Error).message)}`);
     }
@@ -154,7 +156,7 @@ export function authRoutes(services: Services, version: string): Router {
     const { token } = parse(z.object({ token: z.string().min(10).max(200) }), req.body);
     const actor = await services.accounts.authenticateKey(token);
     if (!actor) throw new AppError('unauthorized', 'That access key is not valid.');
-    await startSession(req, res, actor.developerId);
+    await startSession(req, res, actor.developerId, actor.keyId);
     ok(res, { developerId: actor.developerId });
   });
 

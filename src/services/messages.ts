@@ -151,7 +151,8 @@ export class MessageService {
             projectId: input.project,
             actor,
             kind: 'message',
-            summary: `${row.type}${broadcast ? ' to everyone' : ` to ${await this.directory.name(toDeveloperId)}`}: ${truncate(body, 140)}`,
+            // The whole project reads the feed: it says that a direct message was sent, not what it says.
+            summary: broadcast ? `${row.type} to everyone: ${truncate(body, 140)}` : `${row.type} to ${await this.directory.name(toDeveloperId)}`,
             refType: 'message',
             refId: row.id,
             importance: row.type === 'blocker' ? 3 : important ? 2 : 1,
