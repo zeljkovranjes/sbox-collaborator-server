@@ -30,7 +30,9 @@
 - A dashboard session opened with an access key has that key's scopes and projects, and ends with
   the key.
 - New keys (and editor sign-ins, which create one) need a GitHub sign-in or an `admin` key.
-- Direct messages are only shown to sender and recipient; the project feed records that one was sent.
+- In the dashboard, editor and API, direct messages are only shown to sender and recipient; the
+  project feed records that one was sent. If Discord notifications are set up, direct messages that
+  need attention are also posted, with their text, to that channel ([notifications.md](notifications.md)).
 - Developers can only change their own agents, reservations, changes and tests; task status is
   changed by the owner (or an admin); take-overs need `force` + a reason and notify the owner.
 

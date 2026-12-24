@@ -292,11 +292,17 @@ describe('git hook', () => {
       expect((await install()).status).toBe(0);
       const hook = readFileSync(join(repo, '.git', 'hooks', 'pre-commit'), 'utf8');
       expect(hook).toContain('own-hook');
-      expect(hook.match(/collab-check\.mjs/g)).toHaveLength(1);
+      expect(hook.split('\n').filter((l) => l.includes('collab-check.mjs'))).toHaveLength(1);
       expect(hook).not.toContain('.collab/');
 
       expect((await commit('a.cs')).status).toBe(0);
       expect(seen).toEqual(['ours Bearer sbc_test']);
+
+      // Another repository using the same hooks folder, without the script, can still commit.
+      const other = join(repo, 'other');
+      execFileSync('git', ['init', '-q', '-b', 'main', other]);
+      execFileSync('git', ['-c', `core.hooksPath=${join(repo, '.git', 'hooks')}`, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'x'], { cwd: other });
+      expect(execFileSync('git', ['log', '--format=%s'], { cwd: other, encoding: 'utf8' }).trim()).toBe('x');
 
       // A branch that swaps both the server and the script.
       config(theirs.url);

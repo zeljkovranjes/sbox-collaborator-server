@@ -160,7 +160,9 @@ function install(block) {
   for (const target of [installed, shared]) if (resolve(script) !== resolve(target)) copyFileSync(script, target);
   for (const stage of ['pre-commit', 'pre-push']) {
     const hook = join(hooksDir, stage);
-    const line = `node "$(git rev-parse --git-common-dir)/collab-check.mjs" check ${stage} || exit 1`;
+    // core.hooksPath can point every repository at the same hooks: do nothing where this is not installed.
+    const copy = '"$(git rev-parse --git-common-dir)/collab-check.mjs"';
+    const line = `[ ! -f ${copy} ] || node ${copy} check ${stage} || exit 1`;
     const lines = (existsSync(hook) ? readFileSync(hook, 'utf8').trimEnd() : '#!/bin/sh').split('\n');
     const at = lines.findIndex((l) => l.includes('collab-check.mjs'));
     if (at >= 0) lines[at] = line;
