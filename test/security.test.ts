@@ -4,7 +4,13 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { PGlite } from '@electric-sql/pglite';
+import { Kysely, PGliteDialect, sql, SqliteDialect } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as initial from '../src/db/migrations/001_initial.js';
+import * as v11 from '../src/db/migrations/002_handoffs_digests_notifications.js';
+import * as keySessions from '../src/db/migrations/003_key_sessions.js';
 import { createApp } from '../src/http/app.js';
 import { McpGateway } from '../src/mcp/server.js';
 import { parseRepo } from '../src/services/projects.js';
@@ -200,6 +206,50 @@ describe.each(DB_KINDS)('accounts and project limits (%s)', (kind) => {
     await expect(w.services.projects.update(limited, 'sailing', { repos: ['chomnr/sailing', 'chomnr/private'] })).rejects.toMatchObject({ code: 'forbidden' });
     expect((await w.services.projects.update(limited, 'sailing', { repos: ['chomnr/Sailing'], milestone: 'beta' })).milestone).toBe('beta');
     expect((await w.services.projects.update(w.friend, 'sailing', { repos: ['chomnr/sailing', 'chomnr/tools'] })).repos).toHaveLength(2);
+  });
+});
+
+describe.each(DB_KINDS)('upgrading an existing database (%s)', (kind) => {
+  it('takes quoted direct messages out of the feed, leaves the rest alone and ends old sessions', async () => {
+    const lite = new DatabaseSync(':memory:');
+    const db = new Kysely<Record<string, Record<string, unknown>>>({
+      dialect:
+        kind === 'postgres'
+          ? new PGliteDialect({ pglite: new PGlite() })
+          : new SqliteDialect({
+              database: {
+                close: () => lite.close(),
+                prepare: (query) => {
+                  const s = lite.prepare(query);
+                  const values = (p: readonly unknown[]) => p as SQLInputValue[];
+                  return { reader: s.columns().length > 0, all: (p) => s.all(...values(p)), run: (p) => s.run(...values(p)), iterate: (p) => s.iterate(...values(p)) as IterableIterator<unknown> };
+                },
+              },
+            }),
+    });
+    await initial.up(db, kind);
+    await v11.up(db, kind);
+    // A colon in the name: the text cannot simply be cut at the first one.
+    await sql`insert into developers (id, display_name, role, created_at) values ('ann', 'Ann: Lee', 'member', 1), ('bob', 'Bob', 'member', 1)`.execute(db);
+    await sql`insert into projects (id, name, kind, default_branch, created_at, updated_at) values ('p', 'P', 'game', 'main', 1, 1)`.execute(db);
+    await sql`insert into messages (project_id, type, from_developer_id, to_developer_id, body, paths, created_at) values
+      ('p', 'blocker', 'bob', 'ann', 'secret one', '[]', 1), ('p', 'warning', 'bob', null, 'main is broken', '[]', 1), ('p', 'warning', 'ann', 'bob', 'secret two', '[]', 1), ('p', 'handoff', 'ann', 'gone', 'secret three', '[]', 1)`.execute(db);
+    await sql`insert into activity (project_id, at, actor_id, kind, summary, ref_type, ref_id, importance) values
+      ('p', 1, 'bob', 'message', 'blocker to Ann: Lee: secret one', 'message', '1', 3), ('p', 1, 'bob', 'message', 'warning to everyone: main is broken', 'message', '2', 2),
+      ('p', 1, 'ann', 'message', 'warning to Bob: secret two', 'message', '3', 2), ('p', 1, 'ann', 'message', 'handoff to gone: secret three', 'message', '4', 2),
+      ('p', 1, 'bob', 'task', 'created task #1 "Sails"', 'task', '1', 1)`.execute(db);
+    await sql`insert into web_sessions (id, developer_id, secret_hash, created_at, last_seen_at, expires_at, revoked_at) values ('open', 'ann', 'h', 1, 1, 9, null), ('ended', 'ann', 'h', 1, 1, 9, 5)`.execute(db);
+
+    await keySessions.up(db);
+
+    const feed = await sql<{ summary: string }>`select summary from activity order by id`.execute(db);
+    expect(feed.rows.map((r) => r.summary)).toEqual(['blocker to Ann: Lee', 'warning to everyone: main is broken', 'warning to Bob', 'handoff to gone', 'created task #1 "Sails"']);
+    const bodies = await sql<{ body: string }>`select body from messages order by id`.execute(db);
+    expect(bodies.rows.map((r) => r.body)).toEqual(['secret one', 'main is broken', 'secret two', 'secret three']);
+    const sessions = await sql<{ id: string; revoked_at: number | string | null; key_id: string | null }>`select id, revoked_at, key_id from web_sessions order by id`.execute(db);
+    expect(sessions.rows.map((s) => [s.id, Number(s.revoked_at) > 0, s.key_id])).toEqual([['ended', true, null], ['open', true, null]]);
+    expect(Number(sessions.rows[0]!.revoked_at)).toBe(5);
+    await db.destroy();
   });
 });
 
